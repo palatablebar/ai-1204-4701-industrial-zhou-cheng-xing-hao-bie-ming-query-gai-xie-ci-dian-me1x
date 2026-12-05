@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .contracts import BearingStructure, CharSpan, ParsedQuery, ParsedToken
+from .contracts import BearingStructure, CharSpan, ParsedQuery, ParsedToken, WorkingCondition
 
 DASH_CHARS = frozenset({"-", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "\uFE63", "\uFF0D"})
 SLASH_CHARS = frozenset({"/", "\uFF0F", "\u2215"})
@@ -13,6 +13,21 @@ ZERO_WIDTH_CHARS = frozenset({"\u200B", "\u200C", "\u200D", "\u2060", "\uFEFF", 
 
 KNOWN_BRANDS = ("SKF", "NSK", "FAG", "NTN", "HRB", "ZWZ", "TIMKEN", "INA", "KOYO", "NACHI", "IKO")
 NON_BEARING_KEYWORDS = ("螺栓", "螺母", "垫片", "法兰", "阀门", "电缆", "焊条", "油漆", "BOLT", "SCREW", "GASKET")
+
+# Natural-language working-condition vocabulary (TRAP-57). These words describe *how* a
+# bearing will be used; they must survive parsing and change downstream ranking/confidence
+# instead of being discarded as noise.
+HIGH_TEMP_RE = re.compile(
+    r"(?:高温|耐高温|耐热|热处理|烘箱|烤炉|窑炉|"
+    r"(?<![A-Z])HIGH[\s-]*TEMP(?:ERATURE)?|(?<![A-Z])HOT(?![A-Z]))"
+)
+HIGH_CLEARANCE_RE = re.compile(r"(?:高游隙|大游隙|增大游隙|放大游隙|游隙增大|游隙偏大|大间隙)")
+LOW_CLEARANCE_RE = re.compile(r"(?:小游隙|低游隙|小间隙|精密游隙|游隙偏小)")
+STANDARD_CLEARANCE_RE = re.compile(r"(?:标准游隙|普通游隙|常规游隙|正常游隙)")
+SEAL_REQUIRED_RE = re.compile(r"(?:密封|双面密封|单面密封|胶盖|铁盖|防尘|橡胶盖|带盖|防水)")
+OPEN_REQUIRED_RE = re.compile(r"(?:开式|无盖|不带密封|无密封)")
+# Negated sealing phrases must be excluded before testing for a *positive* sealing requirement.
+SEAL_NEGATION_RE = re.compile(r"(?:不带密封|无密封)")
 
 SEAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:2RSH|2RSR|2RS1|2RS2|2RS|DDU|LLU|2NSE|2LSE)$"), "2RS"),
@@ -183,6 +198,88 @@ def _extract_clearance_and_seal(suffix: str, default_clearance: str) -> tuple[st
     return seal, clearance, cage_or_precision
 
 
+def extract_working_conditions(normalized_text: str, tokens: "tuple[ParsedToken, ...] | None" = None) -> WorkingCondition:
+    """Extract high-temperature / clearance / sealing intent from natural-language query text.
+
+    Two sources are combined:
+
+    * Spoken condition words (``高温`` / ``高游隙`` / ``双面密封`` …) are captured here.
+    * A clearance class carried by the *model code itself* (``.../C3``) is lifted into the
+    condition so that a relaxation edge can never silently erase a clearance the buyer named
+    in the designation (TRAP-56 ``clearance collapse``).  The structural decomposition keeps
+    the same clearance, so nothing about the code parsing changes.
+    """
+    if not normalized_text:
+        return WorkingCondition()
+
+    terms: list[str] = []
+
+    high_temp = bool(HIGH_TEMP_RE.search(normalized_text))
+    if high_temp:
+        terms.append("high_temp")
+
+    high_clearance = bool(HIGH_CLEARANCE_RE.search(normalized_text))
+    low_clearance = bool(LOW_CLEARANCE_RE.search(normalized_text))
+    standard_clearance = bool(STANDARD_CLEARANCE_RE.search(normalized_text))
+    if high_clearance:
+        terms.append("high_clearance")
+    if low_clearance:
+        terms.append("low_clearance")
+    if standard_clearance:
+        terms.append("standard_clearance")
+
+    clearance_grade = ""
+    grade_match = re.search(r"(?:游隙|间隙)\s*[:：]?\s*(C[1-5])\b", normalized_text.upper())
+    if grade_match:
+        clearance_grade = grade_match.group(1)
+        terms.append(f"clearance_grade_{clearance_grade}")
+    else:
+        spoken_grade = re.search(r"\b(C[1-5])\s*(?:游隙|间隙)", normalized_text.upper())
+        if spoken_grade:
+            clearance_grade = spoken_grade.group(1)
+            terms.append(f"clearance_grade_{clearance_grade}")
+
+    # Lift a clearance class embedded in the code itself into the working condition.
+    if tokens and not clearance_grade and not high_clearance and not low_clearance:
+        code_grades = {
+            tok.structure.clearance_code
+            for tok in tokens
+            if tok.structure.is_structural_bearing
+            and tok.structure.clearance_code in {"C1", "C2", "C3", "C4", "C5"}
+        }
+        if len(code_grades) == 1:
+            clearance_grade = code_grades.pop()
+            terms.append(f"code_clearance_{clearance_grade}")
+
+    # A contradictory pair (high + low) is ambiguous -> keep the broader "specified" flag only.
+    if high_clearance and low_clearance:
+        high_clearance = low_clearance = False
+        terms.append("ambiguous_clearance")
+
+    # Strip negated sealing phrases before matching so ``无密封`` / ``不带密封`` mean *open*, not both.
+    seal_probe_text = SEAL_NEGATION_RE.sub(" ", normalized_text)
+    seal_required = bool(SEAL_REQUIRED_RE.search(seal_probe_text))
+    open_required = bool(OPEN_REQUIRED_RE.search(normalized_text))
+    if seal_required and open_required:
+        seal_required = open_required = False
+        terms.append("ambiguous_seal")
+    if seal_required:
+        terms.append("seal_required")
+    if open_required:
+        terms.append("open_required")
+
+    return WorkingCondition(
+        high_temp=high_temp,
+        clearance_specified=standard_clearance or bool(clearance_grade),
+        high_clearance=high_clearance,
+        low_clearance=low_clearance,
+        clearance_grade=clearance_grade,
+        seal_required=seal_required,
+        open_required=open_required,
+        terms=tuple(terms),
+    )
+
+
 def decompose_bearing_code(token: str, default_clearance: str = "CN") -> BearingStructure:
     """Decompose a normalized bearing token into ISO/GB structural fields."""
     clean = token.strip("-/").upper()
@@ -333,6 +430,8 @@ def parse_bearing_query(
     if not tokens:
         warnings.append("no_bearing_code_token_extracted")
 
+    conditions = extract_working_conditions(normalized, tokens=tuple(tokens))
+
     return ParsedQuery(
         raw_query=raw_query,
         normalized_text=normalized,
@@ -341,4 +440,5 @@ def parse_bearing_query(
         tokens=tuple(tokens),
         degraded=degraded,
         warnings=tuple(warnings),
+        conditions=conditions,
     )

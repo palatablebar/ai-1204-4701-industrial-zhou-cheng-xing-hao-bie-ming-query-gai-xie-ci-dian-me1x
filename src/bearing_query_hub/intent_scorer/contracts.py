@@ -18,6 +18,10 @@ class ScoredCandidate:
     calibrated_prob: float
     matched_lexicon: bool
     structural_match: bool
+    series_type: str = ""
+    inner_mm: int | None = None
+    clearance_code: str = ""
+    condition_alignment: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -29,6 +33,10 @@ class ScoredCandidate:
             "calibrated_prob": round(self.calibrated_prob, 6),
             "matched_lexicon": self.matched_lexicon,
             "structural_match": self.structural_match,
+            "series_type": self.series_type,
+            "inner_mm": self.inner_mm,
+            "clearance_code": self.clearance_code,
+            "condition_alignment": round(self.condition_alignment, 4),
         }
 
 

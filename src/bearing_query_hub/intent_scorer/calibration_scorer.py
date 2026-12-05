@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Sequence
 
+from bearing_query_hub.iso_parser.contracts import WorkingCondition
 from bearing_query_hub.spec_expander.contracts import ExpansionPlan, RewriteCandidate
 
 from .contracts import CalibrationReport, ScoredCandidate, ScoringResult
@@ -85,12 +86,19 @@ def _candidate_raw_logit(candidate: RewriteCandidate, non_bearing_warning: bool)
         logit -= 0.75
     if candidate.hop_count > 0 and candidate.matched_lexicon:
         logit += 0.35
+    # Working-condition alignment (TRAP-57): a stated high-temperature / clearance / sealing
+    # condition must genuinely move the calibrated confidence, not just the beam ordering.
+    logit += candidate.condition_alignment * 2.2
     if non_bearing_warning:
         logit -= 2.4
     return logit
 
 
-def _compute_abstain_logit(candidates: Sequence[RewriteCandidate], non_bearing_warning: bool) -> float:
+def _compute_abstain_logit(
+    candidates: Sequence[RewriteCandidate],
+    non_bearing_warning: bool,
+    conditions: WorkingCondition | None = None,
+) -> float:
     """Compute the synthetic OOD abstention logit so unknown inputs never get 1.0 confidence."""
     has_lexicon = any(c.matched_lexicon for c in candidates)
     has_structural = any(c.structural_match for c in candidates)
@@ -100,6 +108,20 @@ def _compute_abstain_logit(candidates: Sequence[RewriteCandidate], non_bearing_w
         return 2.8
     if not has_lexicon and has_structural:
         return 1.65
+    # TRAP-57: when the buyer stated a working condition that every candidate fails to honor
+    # (no candidate carries a positive alignment), the honest answer is "I am not sure this part
+    # meets your demand" -> raise abstention so the calibrated confidence genuinely drops.
+    if conditions is not None and (
+        conditions.high_temp
+        or conditions.high_clearance
+        or conditions.low_clearance
+        or conditions.clearance_grade
+        or conditions.seal_required
+        or conditions.open_required
+    ):
+        best_alignment = max((c.condition_alignment for c in candidates), default=0.0)
+        if best_alignment <= 0.0:
+            return 1.25
     return 0.55
 
 
@@ -129,7 +151,9 @@ def score_expansion_plan(
         )
 
     cand_logits = [_candidate_raw_logit(c, non_bearing_warning) for c in plan.candidates]
-    abstain_logit = _compute_abstain_logit(plan.candidates, non_bearing_warning)
+    abstain_logit = _compute_abstain_logit(
+        plan.candidates, non_bearing_warning, getattr(plan, "conditions", None)
+    )
     joint_logits = cand_logits + [abstain_logit]
 
     uncal_probs = stable_softmax(joint_logits, temperature=1.0, clamp_limit=logit_clamp_guard)
@@ -147,6 +171,10 @@ def score_expansion_plan(
                 calibrated_prob=cal_probs[idx],
                 matched_lexicon=cand.matched_lexicon,
                 structural_match=cand.structural_match,
+                series_type=cand.series_type,
+                inner_mm=cand.inner_mm,
+                clearance_code=cand.clearance_code,
+                condition_alignment=cand.condition_alignment,
             )
         )
 

@@ -26,7 +26,7 @@
 | `target_code` | `TEXT` | 目标型号（如 `6205-2RS`、`6205-2RS-C3`） |
 | `brand` | `TEXT` | 厂商或规范来源（`SKF` / `NSK` / `FAG` / `NTN` / `GB_OLD` / `ISO`） |
 | `weight` | `REAL` | 改写转移置信权重 `(0.05, 1.0]` |
-| `rule_type` | `TEXT` | 规则类型（`legacy_gb` / `brand_seal` / `clearance_map` / `brand_variant` 等） |
+| `rule_type` | `TEXT` | 规则类型（`legacy_gb` / `brand_seal` / `clearance_map` / `brand_variant` / `high_temp` / `motor_grade` / `cage_variant` 等）。其中 `clearance_relax` / `seal_relax` / `high_temp_relax` 为**放宽召回边**：不参与等价簇并查集归并，仅作有向阻尼邻接边（TRAP-55） |
 
 ### 1.3 `rewrite_cache`
 
@@ -45,14 +45,22 @@
 - `audit_receipts`：记录每次改写请求的 `receipt_id`、激活版本指纹、配置哈希、缓存命中态（`HIT` / `MISS` / `STALE_CONFIG_HASH` / `STALE_EDITION_FINGERPRINT`）、最终决策（`ACCEPT` / `OOD_REJECT`）及 32 位防篡改 `receipt_hash`。
 - `propagation_events`：记录每次词典发布、状态跃迁与回退操作触发的缓存失效行数与回退基线目标。
 
+### 1.5 改写回执 payload（`audit_receipts.payload_json`）
+
+在原有 `decision / top_canonical / top_rewritten / calibrated_confidence / ood_reason / candidates` 基础上，改写回执新增两类工况审计字段：
+
+- `conditions`：`WorkingCondition.to_dict()`，含 `high_temp`、`clearance_specified`、`high_clearance`、`low_clearance`、`clearance_grade`、`seal_required`、`open_required`、`terms`。代码自带游隙类（如 `/C3`）同样被提升为工况。
+- `candidate_violations_blocked`：本次展开中被系列/内径硬不变量拦截的跳变边数量。
+
+每个改写候选（`candidates[*]`）额外携带 `series_type`、`inner_mm`、`clearance_code`、`seal_code`、`condition_alignment`，用于验证「工况词真实改变下游排位与置信得分」以及「内径/系列不偏离」。
+
 ## 2. HTTP API 契约 (`src/bearing_query_hub/server.py`)
 
 | 方法与路径 | 请求体 / 查询参数 | 成功响应 | 错误码 |
 | --- | --- | --- | --- |
 | `GET /healthz` | 无 | `200 {"status": "ok", "config_hash": "...", "edition_count": N}` | — |
 | `GET /routes` | 无 | `200 {"routes": [...]}` | — |
-| `POST /api/rewrite` | `{"raw_query", "tenant_id", "query_id", "timestamp", "force_edition_id?"}` | `200 {"receipt": {...}}` | `400` 校验失败 |
-| `GET /api/editions` | 无 | `200 {"editions": [...], "count": N}` | — |
+| `POST /api/rewrite` | `{"raw_query", "tenant_id", "query_id", "timestamp", "force_edition_id?"}` | `200 {"receipt": {...}}` | `400` 校验失败 || `GET /api/editions` | 无 | `200 {"editions": [...], "count": N}` | — |
 | `POST /api/editions/publish` | `{"edition_id", "status", "effective_start", "effective_end", "canary_ratio", "aliases", "expected_lock_version"}` | `201 {"edition": {...}}` | `409` 窗口重叠或乐观锁冲突 |
 | `POST /api/editions/rollback` | `{"edition_id", "expected_lock_version", "reason?"}` | `200 {"rollback": {...}}` | `409` 乐观锁冲突 |
 | `POST /api/editions/evaluate-canary` | `{"edition_id"}` | `200 {"rollback": {...}}` | `400` 版本不存在 |

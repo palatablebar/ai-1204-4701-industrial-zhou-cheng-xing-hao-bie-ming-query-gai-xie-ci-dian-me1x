@@ -63,6 +63,46 @@ class BearingStructure:
 
 
 @dataclass(frozen=True)
+class WorkingCondition:
+    """Working-condition hints extracted from natural-language query text (not the model code).
+
+    These signals describe *how* the bearing will be used (high temperature, clearance
+    preference, sealing requirement) and must influence downstream expansion ranking and
+    calibrated confidence rather than merely being discarded as noise.
+    """
+
+    high_temp: bool = False
+    clearance_specified: bool = False
+    high_clearance: bool = False
+    low_clearance: bool = False
+    clearance_grade: str = ""
+    seal_required: bool = False
+    open_required: bool = False
+    terms: tuple[str, ...] = ()
+
+    @property
+    def clearance_constrained(self) -> bool:
+        return bool(
+            self.clearance_specified
+            or self.high_clearance
+            or self.low_clearance
+            or self.clearance_grade
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "high_temp": self.high_temp,
+            "clearance_specified": self.clearance_specified,
+            "high_clearance": self.high_clearance,
+            "low_clearance": self.low_clearance,
+            "clearance_grade": self.clearance_grade,
+            "seal_required": self.seal_required,
+            "open_required": self.open_required,
+            "terms": list(self.terms),
+        }
+
+
+@dataclass(frozen=True)
 class ParsedToken:
     """Extracted bearing candidate token with both clean and raw character spans."""
 
@@ -93,6 +133,7 @@ class ParsedQuery:
     tokens: tuple[ParsedToken, ...]
     degraded: bool = False
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    conditions: WorkingCondition = field(default_factory=WorkingCondition)
 
     @property
     def primary_token(self) -> ParsedToken | None:
@@ -106,6 +147,7 @@ class ParsedQuery:
             "normalized_text": self.normalized_text,
             "brand_hints": list(self.brand_hints),
             "tokens": [tok.to_dict() for tok in self.tokens],
+            "conditions": self.conditions.to_dict(),
             "degraded": self.degraded,
             "warnings": list(self.warnings),
             "offset_count": len(self.offset_map),

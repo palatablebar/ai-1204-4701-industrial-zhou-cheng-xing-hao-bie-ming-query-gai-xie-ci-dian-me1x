@@ -88,6 +88,25 @@ class TestAliasLexicon(unittest.TestCase):
             self.assertEqual(snap.edition_id, "ed-db-1")
             self.assertEqual(snap.lookup_canonical("80204"), "6204-2Z")
 
+    def test_relaxation_rule_does_not_collapse_high_clearance_cluster(self) -> None:
+        """Relaxation rules stay recall-only: a C3 representative is never unioned into plain clearance."""
+        rules = [
+            AliasRule("6205-2RSH", "6205-2RS-C3", "SKF", 0.99, "brand_seal"),
+            AliasRule("6205-2RS-C3", "6205-2RS", "ISO", 0.92, "clearance_relax"),
+        ]
+        snap = self.svc.compile_rules("ed-relax", rules)
+        # The relaxed high-clearance code keeps its own equivalence class.
+        self.assertEqual(self.svc.resolve_canonical(snap, "6205-2RS-C3"), "6205-2RS-C3")
+        self.assertNotEqual(self.svc.resolve_canonical(snap, "6205-2RS"), "6205-2RS-C3")
+        # But the recall edge still exists as a one-directional damped forward edge.
+        relaxed_neighbors = snap.neighbors_of("6205-2RS-C3")
+        self.assertTrue(
+            any(dst == "6205-2RS" and rtype == "clearance_relax" for dst, _, _, rtype in relaxed_neighbors)
+        )
+        # And the relaxed high-clearance code never gains a reverse edge back from plain clearance.
+        rev_neighbors = snap.neighbors_of("6205-2RS")
+        self.assertFalse(any(dst == "6205-2RS-C3" and rtype.startswith("rev_") for dst, _, _, rtype in rev_neighbors))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,6 +224,35 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(ood_receipt.top_canonical, "")
         self.assertLess(ood_receipt.calibrated_confidence, 0.42)
 
+    def test_condition_word_changes_rank_and_confidence_through_rewrite_entry(self) -> None:
+        """Acceptance: a high-temp / clearance word must change downstream ranking & confidence."""
+        svc = QueryLedgerService(db_path=self.db_path, policy_path=self.policy_path)
+        svc.seed_editions(self.seed_path)
+        ts = "2026-03-15T09:00:00Z"
+
+        plain = svc.execute_rewrite("6205-2RS 采购", "t-cond", "q-plain", timestamp=ts)
+        hot = svc.execute_rewrite("6205-2RS 高温电机", "t-cond", "q-hot", timestamp=ts)
+        self.assertFalse(plain.conditions["high_temp"])
+        self.assertTrue(hot.conditions["high_temp"])
+        # The spoken high-temp condition genuinely lowers calibrated confidence for a plain part.
+        self.assertLess(hot.calibrated_confidence, plain.calibrated_confidence)
+
+        high_clear = svc.execute_rewrite("6205-2RS-C3 高游隙", "t-cond", "q-hc", timestamp=ts)
+        plain_c3 = svc.execute_rewrite("6205-2RS-C3 采购", "t-cond", "q-c3", timestamp=ts)
+        self.assertTrue(high_clear.conditions["high_clearance"])
+        self.assertGreater(high_clear.calibrated_confidence, plain_c3.calibrated_confidence)
+        self.assertEqual(high_clear.top_canonical, "6205-2RS-C3")
+
+        # Working-condition info propagates into the persisted receipt for propagation auditing.
+        self.assertIn("conditions", plain.to_dict())
+        self.assertEqual(plain.candidate_violations_blocked, 0)
+
+    def test_editorial_condition_check_cli_all_effective(self) -> None:
+        code, payload = self._run_cli(["--db", str(self.db_path), "condition-check"])
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["all_conditions_effective"])
+        self.assertGreaterEqual(len(payload["outcomes"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

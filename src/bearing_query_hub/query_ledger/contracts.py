@@ -27,6 +27,8 @@ class RewriteReceipt:
     ood_reason: str
     raw_highlights: tuple[dict[str, Any], ...]
     candidates: tuple[dict[str, Any], ...]
+    candidate_violations_blocked: int
+    conditions: dict[str, Any]
     receipt_hash: str
     created_at: str
 
@@ -49,6 +51,8 @@ class RewriteReceipt:
             "ood_reason": self.ood_reason,
             "raw_highlights": list(self.raw_highlights),
             "candidates": list(self.candidates),
+            "conditions": dict(self.conditions),
+            "candidate_violations_blocked": self.candidate_violations_blocked,
             "receipt_hash": self.receipt_hash,
             "created_at": self.created_at,
         }

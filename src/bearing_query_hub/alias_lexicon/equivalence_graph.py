@@ -13,6 +13,15 @@ LEGACY_CODE_RE = re.compile(r"^(?:180\d{3}|80\d{3}|60\d{3}|305\d{4}|46\d{3}|53\d
 BRAND_PROPRIETARY_RE = re.compile(r"(?:DDU|LLU|2RSH|2RSR|2RS1|ZZ|2ZR|EAKE4|J2/Q|BEP|ECP|VA201)$|^HR\d")
 ISO_CANONICAL_RE = re.compile(r"^(?:(?:NU|NJ|NUP)\d{3,4}|\d{4,5})(?:E|EK|AC|B)?(?:-(?:2RS|2Z|RS|Z))?(?:-C[2-5]|-HT)?$")
 
+# Rules that only *relax* a specification (drop a clearance grade / seal / temperature class onto a
+# plainer representative).  These express a recall fallback, NOT designates of interchangeability:
+# they must never union a high-clearance representative into the plain-clearance equivalence class,
+# otherwise the higher-grade code silently collapses and high-temp motor queries get a standard
+# clearance part (TRAP-55).  They remain as one-directional, damped adjacency edges for recall.
+RELAX_RULE_TYPES = frozenset(
+    {"clearance_relax", "clearance_map_relax", "seal_relax", "high_temp_relax"}
+)
+
 
 class DisjointSetUnion:
     """Deterministic Union-Find with path compression and lexicographical root union."""
@@ -103,19 +112,27 @@ def build_equivalence_snapshot(
     for rule in normalized_rules:
         src = rule.alias_code
         dst = rule.target_code
-        dsu.union(src, dst)
+        is_relax = rule.rule_type in RELAX_RULE_TYPES
+        # TRAP-55: a relaxation rule is recall-only.  It links src -> dst as a damped forward edge
+        # but must neither union them into one equivalence class nor originate a reverse edge, so a
+        # high-clearance / high-temp representative is never collapsed into the plain class.
+        if not is_relax:
+            dsu.union(src, dst)
         inbound_targets[dst] += 1
         brand_candidates[src].append(rule.brand)
         brand_candidates.setdefault(dst, []).append("ISO" if rule.rule_type != "brand_variant" else rule.brand)
 
-        # Forward edge (alias -> target) keeps full rule weight
+        # Forward edge (alias -> target) keeps full rule weight, except relaxation edges which
+        # are demoted so a finer edition / stronger specialized path can outrank the stale fallback.
+        forward_weight = rule.weight * (0.55 if is_relax else 1.0)
         fwd_key = (dst, rule.brand, rule.rule_type)
-        raw_edges[src][fwd_key] = max(raw_edges[src].get(fwd_key, 0.0), rule.weight)
+        raw_edges[src][fwd_key] = max(raw_edges[src].get(fwd_key, 0.0), forward_weight)
 
-        # Reverse edge (target -> alias) gets slight damping for controlled cross-brand recall
-        rev_weight = round(max(0.1, rule.weight * 0.90), 6)
-        rev_key = (src, rule.brand, f"rev_{rule.rule_type}")
-        raw_edges[dst][rev_key] = max(raw_edges[dst].get(rev_key, 0.0), rev_weight)
+        if not is_relax:
+            # Reverse edge (target -> alias) gets slight damping for controlled cross-brand recall
+            rev_weight = round(max(0.1, rule.weight * 0.90), 6)
+            rev_key = (src, rule.brand, f"rev_{rule.rule_type}")
+            raw_edges[dst][rev_key] = max(raw_edges[dst].get(rev_key, 0.0), rev_weight)
         edge_pairs_by_node[src] += 1
 
     brand_by_code: dict[str, str] = {}

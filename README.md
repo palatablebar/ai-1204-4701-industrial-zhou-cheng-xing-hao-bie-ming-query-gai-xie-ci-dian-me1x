@@ -13,6 +13,7 @@
 - **数值稳定打分与温度缩放校准 (`intent_scorer`)**：实现极值安全 Softmax / LogSumExp、验证集温度缩放标定，以及引入显式拒识类的未知型号 OOD 拦截。
 - **灰版异常回退与缓存失效哨兵 (`rollback_guard`)**：缓存条目绑定词典指纹与策略配置哈希，版本变更或策略修改后自动失效重算；灰版 OOD 率或错误率越界时自动回退至基线版本。
 - **改写执行台账与传播审计 (`query_ledger`)**：落盘防篡改 SHA-256 摘要回执单与跨模块传播事件，支持一键核验台账完整性与缓存一致性。
+- **工况感知与结构不变量 (`WorkingCondition` + `spec_expander`)**：从自然语言查询词提取高温 / 游隙 / 密封等工况，经候选对齐分真实改变下游排位与校准置信；放宽类规则仅作召回边而不归并等价簇；多跳展开强制内径与系列不偏离（详见 `docs/DEPTH.md` TRAP-55 / 56 / 57）。
 
 ## 快速运行
 
@@ -33,6 +34,9 @@ PYTHONPATH=src python3 -m bearing_query_hub.cli degraded
 
 # 单条工业轴承采购词改写
 PYTHONPATH=src python3 -m bearing_query_hub.cli rewrite --query "急购　ＳＫＦ　６２０５－２ＲＳＨ／Ｃ３"
+
+# 工况词验收：证明「高温/游隙/密封」等词真实改变下游排位与置信得分（走现有 rewrite 入口）
+PYTHONPATH=src python3 -m bearing_query_hub.cli condition-check
 
 # 发布新词典版本与手动回退
 PYTHONPATH=src python3 -m bearing_query_hub.cli publish \

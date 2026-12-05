@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from bearing_query_hub.iso_parser.contracts import WorkingCondition
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,11 @@ class RewriteCandidate:
     length_normalized_score: float
     matched_lexicon: bool
     structural_match: bool
+    series_type: str = ""
+    inner_mm: int | None = None
+    clearance_code: str = ""
+    seal_code: str = ""
+    condition_alignment: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +57,11 @@ class RewriteCandidate:
             "length_normalized_score": round(self.length_normalized_score, 4),
             "matched_lexicon": self.matched_lexicon,
             "structural_match": self.structural_match,
+            "series_type": self.series_type,
+            "inner_mm": self.inner_mm,
+            "clearance_code": self.clearance_code,
+            "seal_code": self.seal_code,
+            "condition_alignment": round(self.condition_alignment, 4),
             "path": [step.to_dict() for step in self.path],
         }
 
@@ -66,6 +78,9 @@ class ExpansionPlan:
     duplicates_pruned: int
     beam_width: int
     max_depth: int
+    conditions: WorkingCondition = field(default_factory=WorkingCondition)
+    series_constraint_enforced: bool = False
+    constraint_violations_blocked: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,5 +92,8 @@ class ExpansionPlan:
             "duplicates_pruned": self.duplicates_pruned,
             "beam_width": self.beam_width,
             "max_depth": self.max_depth,
+            "conditions": self.conditions.to_dict(),
+            "series_constraint_enforced": self.series_constraint_enforced,
+            "constraint_violations_blocked": self.constraint_violations_blocked,
             "candidates": [cand.to_dict() for cand in self.candidates],
         }

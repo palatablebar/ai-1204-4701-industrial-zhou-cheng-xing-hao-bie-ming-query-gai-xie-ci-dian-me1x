@@ -102,6 +102,76 @@ class TestSpecExpander(unittest.TestCase):
         self.assertEqual(plan.candidates[0].canonical_code, "6205-2RS")
         self.assertTrue(plan.candidates[0].matched_lexicon)
 
+    def test_series_and_bore_never_drift_across_multi_hop_expansion(self) -> None:
+        """Structural invariant: no candidate may change bearing series or inner diameter."""
+        rules = [
+            AliasRule("32206E", "NU206E", "GB_OLD", 0.94, "legacy_gb"),
+            AliasRule("6205DDU", "6308DDU", "NSK", 0.95, "brand_seal"),
+            AliasRule("6205-2RSH", "6205-2RS", "SKF", 0.99, "brand_seal"),
+        ]
+        snapshot = self.lexicon.compile_rules("ed-invariant", rules)
+        parsed = self.parser.parse("SKF 6205-2RSH 深沟球轴承")
+        plan = self.expander.expand(parsed, snapshot)
+        self.assertTrue(plan.series_constraint_enforced)
+        source = parsed.primary_token.structure
+        for cand in plan.candidates:
+            self.assertEqual(cand.series_type, source.series_type, cand.rewritten_code)
+            self.assertEqual(cand.inner_mm, source.inner_mm, cand.rewritten_code)
+        codes = [c.rewritten_code for c in plan.candidates]
+        # 6308 (different bore/series) and NU206E (cylindrical vs deep groove) must not appear.
+        self.assertNotIn("6308DDU", codes)
+        self.assertNotIn("NU206E", codes)
+
+    def test_multi_hop_drift_alias_blocked_and_counted(self) -> None:
+        rules = [AliasRule("6205DDU", "6308DDU", "NSK", 0.98, "brand_seal")]
+        snapshot = self.lexicon.compile_rules("ed-drift", rules)
+        parsed = self.parser.parse("NSK 6205DDU")
+        plan = self.expander.expand(parsed, snapshot)
+        self.assertGreater(plan.constraint_violations_blocked, 0)
+        self.assertNotIn("6308DDU", [c.rewritten_code for c in plan.candidates])
+
+    def test_spoken_high_clearance_changes_ranking_and_confidence(self) -> None:
+        """TRAP-56/57: a spoken ``高游隙`` must not collapse a C3 representative into plain clearance."""
+        rules = [
+            AliasRule("6205-2RSH", "6205-2RS-C3", "SKF", 0.99, "brand_seal"),
+            AliasRule("6205-2RS-C3", "6205-2RS", "ISO", 0.92, "clearance_relax"),
+        ]
+        snapshot = self.lexicon.compile_rules("ed-hc", rules)
+        plain = self.expander.expand(self.parser.parse("6205-2RSH 采购"), snapshot)
+        conditioned = self.expander.expand(self.parser.parse("6205-2RSH 高游隙"), snapshot)
+        self.assertGreaterEqual(conditioned.candidates[0].condition_alignment, 0.3)
+        self.assertEqual(conditioned.candidates[0].rewritten_code, "6205-2RS-C3")
+        plain_conf = max(c.length_normalized_score for c in plain.candidates)
+        conditioned_conf = max(c.length_normalized_score for c in conditioned.candidates)
+        self.assertGreater(conditioned_conf, plain_conf)
+
+    def test_high_temp_condition_demotes_plain_clearance_motor_part(self) -> None:
+        """TRAP-57: under ``高温`` a plain-clearance part must rank below a C3/motor-grade part."""
+        rules = [
+            AliasRule("6308DDU", "6308-2RS", "NSK", 0.98, "brand_seal"),
+            AliasRule("180308", "6308-2RS", "GB_OLD", 0.96, "legacy_gb"),
+        ]
+        snapshot = self.lexicon.compile_rules("ed-ht", rules)
+        parsed = self.parser.parse("6308DDU 高温电机")
+        plan = self.expander.expand(parsed, snapshot)
+        self.assertTrue(plan.conditions.high_temp)
+        plain = [c for c in plan.candidates if c.rewritten_code == "6308-2RS"]
+        self.assertTrue(plain)
+        self.assertLess(plain[0].condition_alignment, 0.0)
+
+    def test_relaxation_edge_does_not_union_high_clearance_cluster(self) -> None:
+        """TRAP-55: clearance_relax is recall-only and keeps the C3 representative out of the plain class."""
+        rules = [
+            AliasRule("6205-2RSH", "6205-2RS-C3", "SKF", 0.99, "brand_seal"),
+            AliasRule("6205-2RS-C3", "6205-2RS", "ISO", 0.92, "clearance_relax"),
+        ]
+        snapshot = self.lexicon.compile_rules("ed-cluster", rules)
+        self.assertEqual(snapshot.lookup_canonical("6205-2RS-C3"), "6205-2RS-C3")
+        self.assertNotEqual(snapshot.lookup_canonical("6205-2RS"), "6205-2RS-C3")
+        # The relaxed high-clearance representative remains an explicit endpoint candidate.
+        plan = self.expander.expand(self.parser.parse("6205-2RS-C3 高游隙"), snapshot)
+        self.assertEqual(plan.candidates[0].rewritten_code, "6205-2RS-C3")
+
 
 if __name__ == "__main__":
     unittest.main()

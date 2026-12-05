@@ -192,6 +192,59 @@ def _cmd_rewrite(args: argparse.Namespace) -> dict[str, Any]:
     return {"action": "rewrite", "receipt": receipt.to_dict()}
 
 
+def _cmd_condition_check(args: argparse.Namespace) -> dict[str, Any]:
+    """Acceptance probe: prove a working-condition word changes rank/confidence via the rewrite entry.
+
+    Runs the same query twice through the *existing* rewrite entry (once plain, once with the
+    stated condition appended) and reports, for each pair, whether the top candidate, the rank
+    order, or the calibrated confidence genuinely changed.
+    """
+    svc, db_file = _create_service(args.db, args.policy)
+    svc.seed_editions(args.seed or (_default_sample_dir() / "bearing_editions.json"))
+    pairs = [
+        ("6205-2RS 高温电机", "6205-2RS"),
+        ("6205-2RS-C3 高温电机", "6205-2RS-C3"),
+        ("6205-2RSH 高游隙", "6205-2RSH"),
+        ("6205DDUC3 高游隙", "6205DDUC3"),
+        ("6308-2Z/VA201 高温电机", "6308-2Z/VA201"),
+        ("6205-2RSH 双面密封", "6205-2RSH"),
+    ]
+    outcomes = []
+    for conditioned, plain in pairs:
+        plain_rcpt = svc.execute_rewrite(
+            raw_query=plain, tenant_id="accept", query_id=f"plain::{plain}",
+            timestamp=args.timestamp, force_edition_id=args.edition_id,
+        )
+        cond_rcpt = svc.execute_rewrite(
+            raw_query=conditioned, tenant_id="accept", query_id=f"cond::{conditioned}",
+            timestamp=args.timestamp, force_edition_id=args.edition_id,
+        )
+        changed = (
+            plain_rcpt.top_canonical != cond_rcpt.top_canonical
+            or abs(plain_rcpt.calibrated_confidence - cond_rcpt.calibrated_confidence) > 1e-3
+        )
+        outcomes.append(
+            {
+                "plain_query": plain,
+                "conditioned_query": conditioned,
+                "plain_top_canonical": plain_rcpt.top_canonical,
+                "conditioned_top_canonical": cond_rcpt.top_canonical,
+                "plain_confidence": round(plain_rcpt.calibrated_confidence, 4),
+                "conditioned_confidence": round(cond_rcpt.calibrated_confidence, 4),
+                "plain_conditions": plain_rcpt.conditions,
+                "conditioned_conditions": cond_rcpt.conditions,
+                "condition_changed_rank_or_confidence": changed,
+                "conditioned_violations_blocked": cond_rcpt.candidate_violations_blocked,
+            }
+        )
+    return {
+        "action": "condition-check",
+        "db_path": str(db_file),
+        "all_conditions_effective": all(o["condition_changed_rank_or_confidence"] for o in outcomes),
+        "outcomes": outcomes,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bearing-query-hub",
@@ -228,6 +281,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rw.add_argument("--edition-id", default=None)
     p_rw.add_argument("--seed", default=None, help="Optional JSON seed file path")
 
+    p_cc = sub.add_parser(
+        "condition-check",
+        help="Acceptance probe: prove working-condition words change downstream rank/confidence",
+    )
+    p_cc.add_argument("--timestamp", default="2026-03-15T09:00:00Z")
+    p_cc.add_argument("--edition-id", default=None)
+    p_cc.add_argument("--seed", default=None, help="Optional JSON seed file path")
+
     return parser
 
 
@@ -240,6 +301,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "publish": _cmd_publish,
         "rollback": _cmd_rollback,
         "rewrite": _cmd_rewrite,
+        "condition-check": _cmd_condition_check,
     }
     try:
         output = handlers[args.command](args)

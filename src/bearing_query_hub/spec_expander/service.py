@@ -63,6 +63,7 @@ class SpecExpanderService:
             min_step_gain=self.min_step_gain,
             allow_cross_brand_hop=self.allow_cross_brand_hop,
             max_candidates=self.max_candidates,
+            conditions=getattr(parsed_query, "conditions", None),
         )
 
     def score_path_length_normalized(self, raw_log_score: float, hop_count: int) -> float:

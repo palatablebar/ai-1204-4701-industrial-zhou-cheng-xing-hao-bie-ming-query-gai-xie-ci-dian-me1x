@@ -145,6 +145,7 @@ class QueryLedgerService:
             ood_reason = str(cached["ood_reason"])
             candidates = tuple(cached["candidates"])
             is_ood = bool(cached["is_ood"])
+            candidate_violations_blocked = int(cached.get("candidate_violations_blocked", 0))
             self.db.record_telemetry(
                 edition_id=edition.edition_id,
                 query_id=query_id,
@@ -169,6 +170,7 @@ class QueryLedgerService:
             calibrated_confidence = top_cand.calibrated_prob if top_cand else 0.0
             ood_reason = scoring.ood_reason
             candidates = tuple(c.to_dict() for c in scoring.candidates)
+            candidate_violations_blocked = int(plan.constraint_violations_blocked)
 
             cache_payload = {
                 "decision": decision,
@@ -178,6 +180,7 @@ class QueryLedgerService:
                 "calibrated_confidence": calibrated_confidence,
                 "ood_reason": ood_reason,
                 "candidates": list(candidates),
+                "candidate_violations_blocked": candidate_violations_blocked,
             }
             self.rollback_guard.store_cache(
                 normalized_query=parsed.normalized_text or "__EMPTY__",
@@ -227,6 +230,8 @@ class QueryLedgerService:
             ood_reason=ood_reason,
             raw_highlights=raw_highlights,
             candidates=candidates,
+            candidate_violations_blocked=candidate_violations_blocked,
+            conditions=parsed.conditions.to_dict(),
             receipt_hash=receipt_hash,
             created_at=created_at,
         )

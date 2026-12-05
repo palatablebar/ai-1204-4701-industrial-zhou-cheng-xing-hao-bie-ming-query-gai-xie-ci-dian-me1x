@@ -94,6 +94,33 @@ class TestIsoParser(unittest.TestCase):
         with self.assertRaises(ValueError):
             CharSpan(5, 2)
 
+    def test_working_condition_extraction_high_temp_and_clearance(self) -> None:
+        high_temp = self.svc.parse("6205-2RSH 高温电机轴承")
+        self.assertTrue(high_temp.conditions.high_temp)
+        self.assertFalse(high_temp.conditions.high_clearance)
+
+        high_clearance = self.svc.parse("6205-2RSH 高游隙")
+        self.assertTrue(high_clearance.conditions.high_clearance)
+        self.assertTrue(high_clearance.conditions.clearance_constrained)
+
+        seal = self.svc.parse("6205 双面密封")
+        self.assertTrue(seal.conditions.seal_required)
+
+        # A negated sealing phrase means open, not an ambiguous double-match.
+        open_req = self.svc.parse("6205 无密封")
+        self.assertTrue(open_req.conditions.open_required)
+        self.assertFalse(open_req.conditions.seal_required)
+
+        # Clearance carried directly by the code must be lifted into the condition too (TRAP-56).
+        code_clearance = self.svc.parse("6205-2RSH/C3")
+        self.assertEqual(code_clearance.conditions.clearance_grade, "C3")
+        self.assertTrue(code_clearance.conditions.clearance_constrained)
+
+        # Plain query has no working-condition constraints.
+        plain = self.svc.parse("6205-2RSH 采购")
+        self.assertFalse(plain.conditions.high_temp)
+        self.assertFalse(plain.conditions.clearance_constrained)
+
 
 if __name__ == "__main__":
     unittest.main()
